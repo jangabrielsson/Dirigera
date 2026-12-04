@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.1.8] - 2026-12-04
+
+## Changes in v0.1.8
+
+- ✨ **Feature**: fix ping
+
+
+*Generated automatically from git commits*
+
 ## [v0.1.7] - 2026-11-12
 
 ## Changes in v0.1.7
