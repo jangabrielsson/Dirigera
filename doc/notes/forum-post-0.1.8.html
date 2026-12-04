@@ -1,0 +1,63 @@
+<b>Dirigera QA — IKEA DIRIGERA hub for the Fibaro HC3</b>
+
+This QuickApp imports your IKEA DIRIGERA hub's devices as HC3 devices (QuickAppChildren).
+Besides investing in the hub, the devices are pretty cheap — and with the hub you get an
+efficient, well-documented API and reliable Zigbee support.
+
+The API is WebSocket based: no polling, instant state updates, and the connection is
+kept alive with pings and reconnects automatically (new in 0.1.8).
+
+<b>Install / pair</b>
+<ul>
+<li>Update/install with the QA Dist Manager (or upload Dirigera.fqa)</li>
+<li>Set the <code>IP</code> quickVar to the Dirigera hub's IP address</li>
+<li>Press <code>Request token</code> in the QA UI</li>
+<li>Press the action button on the underside of the hub</li>
+<li>Press <code>Get token</code></li>
+<li>Pick the devices to map in the UI drop-down list and restart the QA — the children are created</li>
+</ul>
+
+<b>Supported and tested</b> (hub firmware 2.975.4)
+<ul>
+<li><b>Lights:</b> ORMNÄS LED strip → com.fibaro.colorController (RGB + warmWhite);
+TRADFRI E27 WW bulbs → com.fibaro.multilevelSwitch with a temperature slider;
+colour bulbs should behave like the strip (untested). Colour temperature bounds are
+handled in both Kelvin and mireds — some bulbs (e.g. KAJPLATS) report them differently.</li>
+<li><b>INSPELNING</b> smart plug → com.fibaro.binarySwitch with power and energy
+interfaces — live watts and consumption in the HC3 energy panel (new in 0.1.8).</li>
+<li><b>PARASOLL</b> door/window sensor → com.fibaro.doorSensor.</li>
+<li><b>VALLHORN</b> motion sensor → com.fibaro.motionSensor + com.fibaro.lightSensor.</li>
+<li><b>VINDSTYRKA</b> environment sensor → temperature, humidity, PM2.5 and VOC
+children (PM2.5/VOC new in 0.1.8).</li>
+<li><b>BADRING</b> water leak sensor → com.fibaro.floodSensor.</li>
+<li><b>Speakers</b> (SYMFONISK / Sonos) → com.fibaro.player with play, pause, stop,
+previous, next, volume and mute. Tested with IKEA SYMFONISK.</li>
+<li><b>Scenes:</b> trigger and undo any Dirigera scene (see below).</li>
+</ul>
+
+<b>Experimental</b> — implemented from the community API spec (dirigera-openapi), but
+no hardware to test against. Feedback very welcome!
+<ul>
+<li><b>Blinds</b> → com.fibaro.rollerShutter (level is converted between IKEA and Fibaro conventions).</li>
+<li><b>Air purifier</b> (STARKVIND) → on/off switch, fan-speed dimmer and a PM2.5 sensor.</li>
+<li><b>Occupancy sensor</b> → com.fibaro.presenceSensor.</li>
+<li><b>Generic switch</b> → dimmer or plain switch depending on its capabilities.</li>
+<li><b>Remotes</b> (TRADFRI steering remotes, RODRET shortcut button, SYMFONISK sound
+remote, blind remotes) → com.fibaro.remoteController; single/double/long press fires
+central scene events so HC3 scenes can trigger on the buttons.</li>
+<li><b>GRILLPLATS</b> energy endpoint → com.fibaro.powerSensor with the energy
+interface (GRILLPLATS reports energy as a separate device next to the plug; INSPELNING
+reports it on the plug itself — both handled).</li>
+<li><b>Repeater</b> → tracked for reachability only.</li>
+</ul>
+
+If you have devices that are missing or behave oddly, please share the debug log —
+the attribute dump makes adding them easy.
+
+<b>Scenes</b>
+<code>fibaro.call(&lt;DirigeraQAdeviceID&gt;, "scene", &lt;scene name&gt;, true)</code> — trigger scene<br>
+<code>fibaro.call(&lt;DirigeraQAdeviceID&gt;, "scene", &lt;scene name&gt;, false)</code> — undo scene
+
+<b>Version 0.1.8</b> — energy reporting, WebSocket keepalive + auto-reconnect,
+PM2.5/VOC sensors, Kelvin/mireds colour temperature handling, experimental device
+support. Verified against hub firmware 2.975.4.

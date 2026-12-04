@@ -1,0 +1,517 @@
+asyncapi: 3.0.0
+info:
+  title: IKEA DIRIGERA event stream
+  version: 0.1.0
+  description: |
+    Real-time events pushed by the DIRIGERA hub over a websocket. Connect with the
+    same bearer token as the REST API (see `openapi.yaml`) in the `Authorization`
+    header. The hub uses a self-signed certificate.
+
+    Every message is a JSON object with the envelope fields of CloudEvents
+    (`id`, `time`, `specversion`, `source`, `type`) and a type specific `data`.
+    Events are sent from the hub as soon as something changes, including changes made
+    from the IKEA app or a remote, so clients don't need to poll.
+
+    The connection and the `ping`/`pong` exchange were verified against a real hub.
+    Event payloads come from community clients. See the README for sources.
+  contact:
+    url: https://github.com/bombsimon/dirigera-openapi
+  license:
+    name: MIT
+    url: https://opensource.org/license/mit
+defaultContentType: application/json
+
+servers:
+  hub:
+    host: "{host}:8443"
+    pathname: /v1
+    protocol: wss
+    description: |
+      DIRIGERA hub on the local network. The hub also accepts the connection at `/`.
+    variables:
+      host:
+        default: 192.168.1.100
+    security:
+      - $ref: "#/components/securitySchemes/bearerAuth"
+
+channels:
+  events:
+    address: /v1
+    description: Single channel carrying every event in both directions.
+    messages:
+      ping:
+        $ref: "#/components/messages/ping"
+      pong:
+        $ref: "#/components/messages/pong"
+      deviceStateChanged:
+        $ref: "#/components/messages/deviceStateChanged"
+      deviceConfigurationChanged:
+        $ref: "#/components/messages/deviceConfigurationChanged"
+      deviceAdded:
+        $ref: "#/components/messages/deviceAdded"
+      deviceRemoved:
+        $ref: "#/components/messages/deviceRemoved"
+      deviceDiscovered:
+        $ref: "#/components/messages/deviceDiscovered"
+      remotePressEvent:
+        $ref: "#/components/messages/remotePressEvent"
+      sceneCreated:
+        $ref: "#/components/messages/sceneCreated"
+      sceneUpdated:
+        $ref: "#/components/messages/sceneUpdated"
+      sceneDeleted:
+        $ref: "#/components/messages/sceneDeleted"
+      sceneTriggered:
+        $ref: "#/components/messages/sceneTriggered"
+      sceneCompleted:
+        $ref: "#/components/messages/sceneCompleted"
+      roomCreated:
+        $ref: "#/components/messages/roomCreated"
+      roomUpdated:
+        $ref: "#/components/messages/roomUpdated"
+      roomDeleted:
+        $ref: "#/components/messages/roomDeleted"
+      deviceSetCreated:
+        $ref: "#/components/messages/deviceSetCreated"
+      deviceSetUpdated:
+        $ref: "#/components/messages/deviceSetUpdated"
+      deviceSetDeleted:
+        $ref: "#/components/messages/deviceSetDeleted"
+      adaptiveProfileCreated:
+        $ref: "#/components/messages/adaptiveProfileCreated"
+      adaptiveProfileUpdated:
+        $ref: "#/components/messages/adaptiveProfileUpdated"
+      adaptiveProfileDeleted:
+        $ref: "#/components/messages/adaptiveProfileDeleted"
+      musicUpdated:
+        $ref: "#/components/messages/musicUpdated"
+      termination:
+        $ref: "#/components/messages/termination"
+
+operations:
+  sendPing:
+    action: send
+    channel:
+      $ref: "#/channels/events"
+    summary: Keep the connection alive.
+    description: Community clients send a ping every 30 seconds. The hub answers with a pong.
+    messages:
+      - $ref: "#/channels/events/messages/ping"
+    reply:
+      channel:
+        $ref: "#/channels/events"
+      messages:
+        - $ref: "#/channels/events/messages/pong"
+  receiveEvents:
+    action: receive
+    channel:
+      $ref: "#/channels/events"
+    summary: Changes to devices, scenes, rooms, device sets, adaptive profiles and music.
+    messages:
+      - $ref: "#/channels/events/messages/deviceStateChanged"
+      - $ref: "#/channels/events/messages/deviceConfigurationChanged"
+      - $ref: "#/channels/events/messages/deviceAdded"
+      - $ref: "#/channels/events/messages/deviceRemoved"
+      - $ref: "#/channels/events/messages/deviceDiscovered"
+      - $ref: "#/channels/events/messages/remotePressEvent"
+      - $ref: "#/channels/events/messages/sceneCreated"
+      - $ref: "#/channels/events/messages/sceneUpdated"
+      - $ref: "#/channels/events/messages/sceneDeleted"
+      - $ref: "#/channels/events/messages/sceneTriggered"
+      - $ref: "#/channels/events/messages/sceneCompleted"
+      - $ref: "#/channels/events/messages/roomCreated"
+      - $ref: "#/channels/events/messages/roomUpdated"
+      - $ref: "#/channels/events/messages/roomDeleted"
+      - $ref: "#/channels/events/messages/deviceSetCreated"
+      - $ref: "#/channels/events/messages/deviceSetUpdated"
+      - $ref: "#/channels/events/messages/deviceSetDeleted"
+      - $ref: "#/channels/events/messages/adaptiveProfileCreated"
+      - $ref: "#/channels/events/messages/adaptiveProfileUpdated"
+      - $ref: "#/channels/events/messages/adaptiveProfileDeleted"
+      - $ref: "#/channels/events/messages/musicUpdated"
+      - $ref: "#/channels/events/messages/termination"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token from `POST /oauth/token` in the REST API.
+
+  messages:
+    ping:
+      summary: Keepalive sent by the client.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: ping
+              data:
+                type: "null"
+      examples:
+        - payload:
+            id: 4f8a6c1e-2b3d-4e5f-8a9b-0c1d2e3f4a5b
+            specversion: 1.1.0
+            source: urn:example:client
+            time: "2026-01-01T12:00:00.000Z"
+            type: ping
+            data: null
+    pong:
+      summary: Answer to a ping.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            required:
+              - data
+            properties:
+              type:
+                const: pong
+              data:
+                type: object
+                properties:
+                  lastModified:
+                    type: string
+                    format: date-time
+                    description: When anything in the home last changed.
+      examples:
+        - payload:
+            id: 9b1c2d3e-4f5a-4b6c-8d7e-1f2a3b4c5d6e
+            source: hub
+            time: "2026-01-01T12:00:00.120Z"
+            specversion: 1.1.0
+            type: pong
+            data:
+              lastModified: "2026-01-01T11:45:19.119Z"
+    deviceStateChanged:
+      summary: Attributes of a device changed, such as a light being turned on.
+      description: Only the attributes that changed are included.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: deviceStateChanged
+              data:
+                $ref: "#/components/schemas/DeviceChange"
+      examples:
+        - payload:
+            id: 2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d
+            source: urn:com:ikea:homesmart:iotc:zigbee
+            time: "2026-01-01T12:00:01.000Z"
+            specversion: 1.1.0
+            type: deviceStateChanged
+            data:
+              id: 6b2d4e8f-1a3c-4b5d-8e7f-9a0b1c2d3e4f_1
+              type: light
+              deviceType: light
+              lastSeen: "2026-01-01T12:00:01.000Z"
+              remoteLinks: []
+              attributes:
+                isOn: true
+                lightLevel: 60
+    deviceConfigurationChanged:
+      summary: Configuration of a device changed, such as its name or room.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: deviceConfigurationChanged
+              data:
+                $ref: "#/components/schemas/DeviceChange"
+    deviceAdded:
+      summary: A device was paired.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: deviceAdded
+              data:
+                $ref: "openapi.yaml#/components/schemas/Device"
+    deviceRemoved:
+      summary: A device was removed.
+      description: Unlike other events the id is in `removedDeviceId` instead of `data`.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            required:
+              - removedDeviceId
+            properties:
+              type:
+                const: deviceRemoved
+              removedDeviceId:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  type:
+                    type: string
+    deviceDiscovered:
+      summary: A new device was found while pairing.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: deviceDiscovered
+              data:
+                $ref: "#/components/schemas/IdOnly"
+    remotePressEvent:
+      summary: A button on a shortcut button or remote was pressed.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: remotePressEvent
+              data:
+                type: object
+                required:
+                  - id
+                  - clickPattern
+                properties:
+                  id:
+                    type: string
+                    description: Device id of the button.
+                  clickPattern:
+                    type: string
+                    description: "Known values: `singlePress`, `doublePress`, `longPress`."
+    sceneCreated:
+      summary: A scene was created.
+      payload:
+        $ref: "#/components/schemas/SceneEvent"
+    sceneUpdated:
+      summary: A scene was changed.
+      payload:
+        $ref: "#/components/schemas/SceneEvent"
+    sceneDeleted:
+      summary: A scene was deleted.
+      payload:
+        $ref: "#/components/schemas/SceneEvent"
+    sceneTriggered:
+      summary: A scene started running.
+      payload:
+        $ref: "#/components/schemas/SceneEvent"
+    sceneCompleted:
+      summary: A scene finished running.
+      payload:
+        $ref: "#/components/schemas/SceneEvent"
+    roomCreated:
+      summary: A room was created.
+      payload:
+        $ref: "#/components/schemas/RoomEvent"
+    roomUpdated:
+      summary: A room was changed.
+      payload:
+        $ref: "#/components/schemas/RoomEvent"
+    roomDeleted:
+      summary: A room was deleted.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: roomDeleted
+              data:
+                $ref: "#/components/schemas/IdOnly"
+    deviceSetCreated:
+      summary: A device set was created.
+      payload:
+        $ref: "#/components/schemas/DeviceSetEvent"
+    deviceSetUpdated:
+      summary: A device set was changed.
+      payload:
+        $ref: "#/components/schemas/DeviceSetEvent"
+    deviceSetDeleted:
+      summary: A device set was deleted.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: deviceSetDeleted
+              data:
+                $ref: "#/components/schemas/IdOnly"
+    adaptiveProfileCreated:
+      summary: An adaptive profile was created.
+      payload:
+        $ref: "#/components/schemas/AdaptiveProfileEvent"
+    adaptiveProfileUpdated:
+      summary: An adaptive profile was changed.
+      payload:
+        $ref: "#/components/schemas/AdaptiveProfileEvent"
+    adaptiveProfileDeleted:
+      summary: An adaptive profile was deleted.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: adaptiveProfileDeleted
+              data:
+                $ref: "#/components/schemas/IdOnly"
+    musicUpdated:
+      summary: Playlists or favorites changed.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: musicUpdated
+              data:
+                $ref: "openapi.yaml#/components/schemas/Music"
+    termination:
+      summary: The hub is closing the connection.
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              type:
+                const: termination
+
+  schemas:
+    Envelope:
+      type: object
+      description: Fields shared by every event, following the CloudEvents envelope.
+      required:
+        - id
+        - time
+        - specversion
+        - source
+        - type
+      properties:
+        id:
+          type: string
+        time:
+          type: string
+          format: date-time
+        specversion:
+          type: string
+          examples:
+            - 1.1.0
+        source:
+          type: string
+          description: Origin of the event, such as `hub` or a URN naming the radio subsystem.
+        type:
+          type: string
+          description: Event type, also used to pick the message.
+        data:
+          description: Event specific payload.
+
+    IdOnly:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: string
+
+    DeviceChange:
+      type: object
+      description: The device id and the fields that changed. `attributes` holds only changed attributes.
+      required:
+        - id
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+        deviceType:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        lastSeen:
+          type: string
+          format: date-time
+        isReachable:
+          type: boolean
+        isHidden:
+          type: boolean
+        customIcon:
+          type: string
+        remoteLinks:
+          type: array
+          items:
+            type: string
+        attributes:
+          type: object
+          additionalProperties: true
+        capabilities:
+          $ref: "openapi.yaml#/components/schemas/Capabilities"
+        room:
+          $ref: "openapi.yaml#/components/schemas/Room"
+        deviceSet:
+          type: array
+          items:
+            $ref: "openapi.yaml#/components/schemas/DeviceSet"
+
+    SceneEvent:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - sceneCreated
+                - sceneUpdated
+                - sceneDeleted
+                - sceneTriggered
+                - sceneCompleted
+            data:
+              $ref: "openapi.yaml#/components/schemas/Scene"
+
+    RoomEvent:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - roomCreated
+                - roomUpdated
+            data:
+              $ref: "openapi.yaml#/components/schemas/Room"
+
+    DeviceSetEvent:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - deviceSetCreated
+                - deviceSetUpdated
+            data:
+              $ref: "openapi.yaml#/components/schemas/DeviceSet"
+
+    AdaptiveProfileEvent:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - adaptiveProfileCreated
+                - adaptiveProfileUpdated
+            data:
+              $ref: "openapi.yaml#/components/schemas/AdaptiveProfile"

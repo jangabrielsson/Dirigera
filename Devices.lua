@@ -143,6 +143,15 @@ function QuickApp:defineClasses()
     end
   end
   
+  -- Normalize a color-temperature bound to Kelvin. Some bulbs (e.g. KAJPLATS)
+  -- report the bounds in mireds (153..454) while colorTemperature itself is
+  -- always Kelvin; no bulb has a Kelvin bound below 1000, so the range is
+  -- unambiguous. (cf. dirigera-python _bound_to_kelvin)
+  local function boundToKelvin(b)
+    if b and b > 0 and b < 1000 then return round(1000000 / b) end
+    return b
+  end
+
   class 'Light'(DirigeraDevice)
   function Light:__init(d)
     DirigeraDevice.__init(self,d)
@@ -204,7 +213,7 @@ function QuickApp:defineClasses()
       lightLevel = round(v),
     }}})
   end
-  function Light:setTemperature(temp) --0..255
+  function Light:setTemperature(temp) --0..255 (0 = coldest, 255 = warmest)
     local tempOrg = temp
     if not self.canReceive.colorTemperature then
       ERRORF("Device %s can't recieve colorTemperature",self.name)
@@ -215,15 +224,13 @@ function QuickApp:defineClasses()
       ERRORF("Device %s missing colorTemperatureMin/Max",self.name)
       return
     end
-    -- IKEA mireds: Min > Max numerically (Min = warm/high mired, Max = cool/low mired).
-    local tint = attrs.colorTemperatureMin - attrs.colorTemperatureMax
-    temp = round(attrs.colorTemperatureMax + tint*temp/255.0)
-    if temp > attrs.colorTemperatureMin then 
-      temp = attrs.colorTemperatureMin
-    end
-    if temp < attrs.colorTemperatureMax then 
-      temp = attrs.colorTemperatureMax
-    end
+    -- Bounds may be mireds on some bulbs (see boundToKelvin); work in Kelvin.
+    local kMin, kMax = boundToKelvin(attrs.colorTemperatureMin), boundToKelvin(attrs.colorTemperatureMax)
+    local coolest = math.max(kMin, kMax)
+    local warmest = math.min(kMin, kMax)
+    temp = round(coolest + (warmest - coolest)*temp/255.0)
+    if temp > coolest then temp = coolest end
+    if temp < warmest then temp = warmest end
     quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {colorTemperature = temp}}})
   end
   
@@ -243,15 +250,14 @@ function QuickApp:defineClasses()
       if self.colorTemperature and self.child.setTemperature then
         local attrs = self.attributes
         if not (attrs.colorTemperatureMin and attrs.colorTemperatureMax) then return end
-        if self.colorTemperature > attrs.colorTemperatureMin then
-          self.colorTemperature = attrs.colorTemperatureMin
-        end
-        if self.colorTemperature < attrs.colorTemperatureMax then
-          self.colorTemperature = attrs.colorTemperatureMax
-        end
-        local tnorm = self.colorTemperature - attrs.colorTemperatureMax
-        local tmax = attrs.colorTemperatureMin - attrs.colorTemperatureMax
-        local temp = round(tnorm/tmax*255)
+        local kMin, kMax = boundToKelvin(attrs.colorTemperatureMin), boundToKelvin(attrs.colorTemperatureMax)
+        local coolest = math.max(kMin, kMax)
+        local warmest = math.min(kMin, kMax)
+        local k = boundToKelvin(self.colorTemperature)
+        if k > coolest then k = coolest end
+        if k < warmest then k = warmest end
+        -- slider: 0 = coldest .. 255 = warmest
+        local temp = round((coolest - k)/(coolest - warmest)*255)
         self.child:updateTemperature(temp)
       end
     elseif self.colorMode == 'color' then
@@ -269,9 +275,71 @@ function QuickApp:defineClasses()
     end
   end
   
-  class 'LightController'(DirigeraDevice)
-  function LightController:__init(d)
+  -- Remotes (lightController, shortcutController, soundController,
+  -- blindsController): child device of type com.fibaro.remoteController.
+  -- Presses arrive as 'remotePressEvent' on the websocket; they are
+  -- re-published as centralSceneEvents so HC3 scenes can trigger on them.
+  local function experimental(deviceType, fibaroType)
+    printc("yellow","EXPERIMENTAL: IKEA %s mapped to %s - please report issues",deviceType,fibaroType)
+  end
+  class 'ChildRemote'(QwikAppChild)
+  function ChildRemote:__init(d) QwikAppChild.__init(self,d) end
+  local remoteClickMap = { singlePress='Pressed', doublePress='Pressed2', longPress='HeldDown' }
+  function ChildRemote:press(clickPattern)
+    local keyAttribute = remoteClickMap[clickPattern]
+    if not keyAttribute then
+      printc("yellow","Unknown clickPattern '%s' from %s (treated as Pressed)",clickPattern,self.name)
+      keyAttribute = 'Pressed'
+    end
+    api.post("/plugins/publishEvent", {
+      type = "centralSceneEvent",
+      source = self.id,
+      data = { keyId = 1, keyAttribute = keyAttribute },
+    })
+  end
+
+  class 'Remote'(DirigeraDevice)
+  function Remote:__init(d)
     DirigeraDevice.__init(self,d)
+    experimental(d.deviceType,"com.fibaro.remoteController")
+    local interfaces = nil
+    if d.attributes.batteryPercentage then interfaces = {'battery'} end
+    DG.childs[self.id] = {
+      name = self.name,
+      type = 'com.fibaro.remoteController',
+      className = 'ChildRemote',
+      interfaces = interfaces,
+      properties = { userDescription = "EXPERIMENTAL IKEA "..d.deviceType.." support" },
+    }
+  end
+  function Remote:created()
+    DirigeraDevice.created(self)
+    if self.child then
+      -- The keyAttributes users can pick in scene triggers on the HC3.
+      self.child:updateProperty('centralSceneSupport', {
+        { keyAttributes = {"Pressed","Pressed2","HeldDown"}, keyId = 1 },
+      })
+    end
+  end
+  function Remote:press(clickPattern)
+    printc("yellow","Remote press: '%s' %s",self.name,clickPattern)
+    if self.child then self.child:press(clickPattern) end
+  end
+  function Remote:update(d)
+    if d.attributes.batteryPercentage ~= nil then
+      self.batteryPercentage = d.attributes.batteryPercentage
+      if self.child then self.child:updateProperty('batteryLevel',self.batteryPercentage) end
+    end
+    if d.attributes.isOn ~= nil then
+      DEBUGF('test',"Controller %s isOn: %s",self.name,d.attributes.isOn)
+    end
+  end
+
+  class 'LightController'(Remote)
+  -- IKEA steering remotes: Remote provides the remoteController child
+  -- and press() handling.
+  function LightController:__init(d)
+    Remote.__init(self,d)
   end
   
   class 'ChildSpeaker'(QwikAppChild)
@@ -318,6 +386,7 @@ function QuickApp:defineClasses()
     playbackPaused = 'paused',
     playbackPlaying = 'playing',
     playbackStopped = 'stopped',
+    playbackIdle = 'stopped',
     playbackBuffering = 'buffering',
     [""] = 'unknown'
   }
@@ -433,7 +502,7 @@ function QuickApp:defineClasses()
     DirigeraDevice.__init(self,d)
     DG.childs[self.id] ={
       name = self.name,
-      type = 'com.fibaro.waterSensor',
+      type = 'com.fibaro.floodSensor',
       className = 'ChildWaterSensor',
       interfaces = {'battery'}
     }
@@ -529,6 +598,8 @@ function QuickApp:defineClasses()
   function BinarySwitch:__init(d)
     DirigeraDevice.__init(self,d)
     local interfaces = {}
+    -- INSPELNING reports energy on the outlet itself; GRILLPLATS instead
+    -- exposes a separate electricalSensor endpoint (same relationId).
     if d.attributes.totalEnergyConsumed then 
       table.insert(interfaces,'energy') 
     end
@@ -565,6 +636,243 @@ function QuickApp:defineClasses()
     end
   end
   
+  ---------------------------------------------------------------
+  --- EXPERIMENTAL device classes ---------------------------------
+  --- Implemented from the community spec (dirigera-openapi, firmware
+  --- 2.975.4) but never tested against real hardware. Mappings to
+  --- Fibaro types are best guesses - feedback from the community welcome.
+  ---------------------------------------------------------------
+
+  -- Blinds: IKEA levels are 'percent closed' (0 = open), Fibaro
+  -- rollerShutter uses 0 = closed .. 100 = open, so invert.
+  class 'ChildBlinds'(QwikAppChild)
+  function ChildBlinds:__init(d) QwikAppChild.__init(self,d) end
+  function ChildBlinds:turnOn() self.dev:setValue(100) end
+  function ChildBlinds:turnOff() self.dev:setValue(0) end
+  function ChildBlinds:setValue(v) self.dev:setValue(v) end
+  function ChildBlinds:stop() self.dev:stop() end
+
+  class 'Blinds'(DirigeraDevice)
+  function Blinds:__init(d)
+    DirigeraDevice.__init(self,d)
+    experimental("blinds","com.fibaro.rollerShutter")
+    DG.childs[self.id] = {
+      name = self.name,
+      type = 'com.fibaro.rollerShutter',
+      className = 'ChildBlinds',
+      properties = { userDescription = "EXPERIMENTAL IKEA blinds support" },
+    }
+  end
+  function Blinds:setValue(v)
+    if type(v)=='table' then v = tonumber(v.values[1]) end
+    v = math.max(0,math.min(100,tonumber(v) or 0))
+    quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {blindsTargetLevel = 100-v}}})
+  end
+  function Blinds:stop()
+    quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {blindsState = "stopped"}}})
+  end
+  function Blinds:update(d)
+    local level = d.attributes.blindsCurrentLevel
+    if level == nil then level = d.attributes.blindsTargetLevel end
+    if level ~= nil and self.child then self.child:updateProperty('value',100-level) end
+    if d.attributes.blindsState ~= nil then
+      DEBUGF('test',"Blinds %s state: %s",self.name,d.attributes.blindsState)
+    end
+  end
+
+  -- Air purifier: three children - on/off (fanMode), fan speed (motorState)
+  -- and a PM2.5 sensor. Motor state 0 = off.
+  class 'ChildAirPurifier'(QwikAppChild)
+  function ChildAirPurifier:__init(d) QwikAppChild.__init(self,d) end
+  function ChildAirPurifier:turnOn() self.dev:turnOn() end
+  function ChildAirPurifier:turnOff() self.dev:turnOff() end
+  class 'ChildAirPurifierFan'(QwikAppChild)
+  function ChildAirPurifierFan:__init(d) QwikAppChild.__init(self,d) end
+  function ChildAirPurifierFan:turnOn() self.dev:turnOn() end
+  function ChildAirPurifierFan:turnOff() self.dev:turnOff() end
+  function ChildAirPurifierFan:setValue(v) self.dev:setFanSpeed(v) end
+  class 'ChildAirPurifierPM25'(QwikAppChild)
+  function ChildAirPurifierPM25:__init(d)
+    QwikAppChild.__init(self,d)
+    setTimeout(function() self:updateProperty("unit"," µg/m³") end,0)
+    setTimeout(function() self:updateProperty("deviceIcon",550) end,0)
+  end
+
+  class 'AirPurifier'(DirigeraDevice)
+  function AirPurifier:__init(d)
+    DirigeraDevice.__init(self,d)
+    experimental("airPurifier","binarySwitch + multilevelSwitch + multilevelSensor")
+    local manufacturer, model = d.attributes.manufacturer or "", d.attributes.model or ""
+    DG.childs[self.id] = {
+      name = self.name,
+      type = 'com.fibaro.binarySwitch',
+      className = 'ChildAirPurifier',
+      properties = { userDescription = "EXPERIMENTAL IKEA airPurifier on/off", manufacturer = manufacturer, model = model },
+    }
+    DG.childs[self.id.."_fan"] = {
+      name = self.name.."(Fan)",
+      type = 'com.fibaro.multilevelSwitch',
+      className = 'ChildAirPurifierFan',
+      properties = { userDescription = "EXPERIMENTAL IKEA airPurifier fan speed", manufacturer = manufacturer, model = model },
+    }
+    DG.childs[self.id.."_pm25"] = {
+      name = self.name.."(PM25)",
+      type = 'com.fibaro.multilevelSensor',
+      className = 'ChildAirPurifierPM25',
+      properties = { manufacturer = manufacturer, model = model },
+    }
+  end
+  function AirPurifier:change(data)
+    if data.isReachable and self.isReachable ~= data.isReachable then
+      self.isReachable = data.isReachable
+      printc('yellow',"Change '%s' reachable: %s",self.name,data.isReachable)
+    end
+    local dead = self.isReachable == false
+    for _,id in ipairs({self.id, self.id.."_fan", self.id.."_pm25"}) do
+      local c = quickApp.children[id]
+      if c then c:updateProperty('dead', dead) end
+    end
+    self:update(data)
+  end
+  function AirPurifier:turnOn()
+    quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {fanMode = "on"}}})
+  end
+  function AirPurifier:turnOff()
+    quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {fanMode = "off"}}})
+  end
+  function AirPurifier:setFanSpeed(v)
+    if type(v)=='table' then v = tonumber(v.values[1]) end
+    -- motorState: 0 = off, 1 = auto, up to 50 for manual speeds
+    -- (dirigera-python validates 0..50)
+    v = math.max(0,math.min(50,tonumber(v) or 0))
+    quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {motorState = v}}})
+  end
+  function AirPurifier:update(d)
+    local fanMode = d.attributes.fanMode or self.fanMode
+    self.fanMode = fanMode
+    self.motorState = d.attributes.motorState or self.motorState
+    self.currentPM25 = d.attributes.currentPM25 or self.currentPM25
+    local sw = quickApp.children[self.id]
+    if sw and fanMode ~= nil then sw:updateProperty('value',fanMode ~= "off") end
+    local fan = quickApp.children[self.id.."_fan"]
+    if fan and self.motorState then fan:updateProperty('value',self.motorState) end
+    local pm = quickApp.children[self.id.."_pm25"]
+    if pm and self.currentPM25 then pm:updateProperty('value',self.currentPM25) end
+  end
+
+  -- Electrical sensor: a monitoring-only endpoint (e.g. the GRILLPLATS plug's
+  -- energy endpoint) that reports power and energy but cannot be switched
+  -- (canReceive is customName only). Found in dirigera-python; not yet in the
+  -- openapi spec. Can be a multi-part endpoint of another device (id "_2"
+  -- suffix + relationId) or standalone - handled identically here.
+  -- Mapped Fibaro-style: one powerSensor child with the 'energy' interface,
+  -- like the FGWP wall plug's energy/power interfaces; the HC3 energy panel
+  -- then accumulates consumption for it.
+  class 'ChildElectricalSensor'(QwikAppChild)
+  function ChildElectricalSensor:__init(d)
+    QwikAppChild.__init(self,d)
+    setTimeout(function() self:updateProperty("unit","W") end,0)
+  end
+
+  class 'ElectricalSensor'(DirigeraDevice)
+  function ElectricalSensor:__init(d)
+    DirigeraDevice.__init(self,d)
+    experimental("electricalSensor","com.fibaro.powerSensor + energy interface")
+    local manufacturer, model = d.attributes.manufacturer or "", d.attributes.model or ""
+    DG.childs[self.id] = {
+      name = self.name,
+      type = 'com.fibaro.powerSensor',
+      className = 'ChildElectricalSensor',
+      interfaces = {'energy'},
+      properties = { userDescription = "EXPERIMENTAL IKEA electricalSensor power/energy", manufacturer = manufacturer, model = model },
+    }
+  end
+  function ElectricalSensor:update(d)
+    self.currentActivePower = d.attributes.currentActivePower or self.currentActivePower
+    self.totalEnergyConsumed = d.attributes.totalEnergyConsumed or self.totalEnergyConsumed
+    if self.child then
+      if self.currentActivePower then
+        self.child:updateProperty('value',self.currentActivePower)
+        self.child:updateProperty('power',self.currentActivePower)
+      end
+      if self.totalEnergyConsumed then
+        self.child:updateProperty('energy',self.totalEnergyConsumed)
+      end
+    end
+  end
+
+  -- Occupancy sensor: like a motion sensor but mapped to Fibaro's
+  -- presenceSensor type (VALLHORN etc.).
+  class 'ChildPresenceSensor'(QwikAppChild)
+  function ChildPresenceSensor:__init(d) QwikAppChild.__init(self,d) end
+
+  class 'OccupancySensor'(DirigeraDevice)
+  function OccupancySensor:__init(d)
+    DirigeraDevice.__init(self,d)
+    experimental("occupancySensor","com.fibaro.presenceSensor")
+    DG.childs[self.id] = {
+      name = self.name,
+      type = 'com.fibaro.presenceSensor',
+      className = 'ChildPresenceSensor',
+      interfaces = {'battery'},
+      properties = { userDescription = "EXPERIMENTAL IKEA occupancySensor support" },
+    }
+  end
+  function OccupancySensor:update(d)
+    if d.attributes.isDetected ~= nil then self.isDetected = d.attributes.isDetected end
+    self.batteryPercentage = d.attributes.batteryPercentage or self.batteryPercentage
+    self.child:updateProperty('value',self.isDetected)
+    self.child:updateProperty('batteryLevel',self.batteryPercentage)
+  end
+
+  -- Generic switch: a device (or one button of it) that can operate a
+  -- light, speaker, blind or shortcut (controlMode). Map to a dimmer when
+  -- it accepts lightLevel, otherwise a plain switch.
+  class 'GenericSwitch'(DirigeraDevice)
+  function GenericSwitch:__init(d)
+    DirigeraDevice.__init(self,d)
+    local fibaroType = self.canReceive.lightLevel and "com.fibaro.multilevelSwitch" or "com.fibaro.binarySwitch"
+    experimental("genericSwitch",fibaroType)
+    local desc = "EXPERIMENTAL IKEA genericSwitch (controlMode="..tostring(d.attributes.controlMode or "?")..")"
+    if self.canReceive.lightLevel then
+      DG.childs[self.id] = { name = self.name, type = 'com.fibaro.multilevelSwitch',
+        className = 'ChildDimmableLight', properties = { userDescription = desc } }
+    elseif self.canReceive.isOn then
+      DG.childs[self.id] = { name = self.name, type = 'com.fibaro.binarySwitch',
+        className = 'ChildBinarySwitch', properties = { userDescription = desc } }
+    else
+      ERRORF("genericSwitch %s: no isOn/lightLevel in canReceive - no child created",self.name)
+    end
+  end
+  function GenericSwitch:turnOn()
+    quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {isOn = true}}})
+  end
+  function GenericSwitch:turnOff()
+    quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {isOn = false}}})
+  end
+  function GenericSwitch:setLevel(level)
+    if type(level)=='table' then level = tonumber(level.values[1]) end
+    level = math.max(1,math.min(100,tonumber(level) or 1))
+    quickApp:DPUT(fmt("/devices/%s",self.id),{{attributes = {lightLevel = level}}})
+  end
+  function GenericSwitch:update(d)
+    if not self.child then return end
+    if d.attributes.isOn ~= nil then self.isOn = d.attributes.isOn end
+    self.lightLevel = d.attributes.lightLevel or self.lightLevel
+    if self.canReceive.lightLevel then
+      self.child:updateValue(self.isOn and self.lightLevel or 0)
+    else
+      self.child:updateProperty('value',self.isOn)
+    end
+  end
+
+  -- Repeater: network infrastructure, tracked for reachability only.
+  -- No Fibaro type fits; no child device is created.
+  class 'Repeater'(DirigeraDevice)
+  function Repeater:__init(d)
+    DirigeraDevice.__init(self,d)
+  end
+
   ---------------
   local function NoDevice(d)
     print("Device not implemented: ",d.deviceType)
@@ -580,9 +888,16 @@ function QuickApp:defineClasses()
     ["openCloseSensor"] = DoorSensor,
     ["environmentSensor"] = AirSensor,
     ["outlet"] = BinarySwitch,
-    ['blinds'] = NoDevice, --Blinds,
-    ['waterSensor'] = WaterSensor,
-    ['airPurifier'] = NoDevice, -- AirPurifier
+    ["blinds"] = Blinds,                        -- EXPERIMENTAL
+    ["waterSensor"] = WaterSensor,
+    ["airPurifier"] = AirPurifier,              -- EXPERIMENTAL
+    ["occupancySensor"] = OccupancySensor,      -- EXPERIMENTAL
+    ["genericSwitch"] = GenericSwitch,          -- EXPERIMENTAL
+    ["shortcutController"] = Remote,            -- EXPERIMENTAL
+    ["soundController"] = Remote,               -- EXPERIMENTAL
+    ["blindsController"] = Remote,              -- EXPERIMENTAL
+    ["repeater"] = Repeater,
+    ["electricalSensor"] = ElectricalSensor,    -- EXPERIMENTAL
   }
   
   function DG:addDevice(d)
@@ -632,7 +947,7 @@ function QuickApp:defineClasses()
       for _,x in ipairs(actions) do actionList[#actionList+1] = json.encode(x) end
     end
     local data = {
-      info = {name=name,icon=icon or "scenesSnowflake"},
+      info = {name=name,icon=icon or "scenes_snowflake"},
       type =  sceneType or "userScene",
       triggers = triggerList,
       actions = actionList,

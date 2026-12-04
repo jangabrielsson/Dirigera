@@ -1,0 +1,6 @@
+plugins:
+  - ./plugins/operation-metadata.js
+
+decorators:
+  dirigera/operation-metadata: on
+  dirigera/rest-api-link: on

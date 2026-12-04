@@ -58,6 +58,11 @@ end
 function MessageHandler.sceneUpdated(data)
   print("SCENE",data.data.info.name)
 end
+function MessageHandler.remotePressEvent(data)
+  -- data.data = { id = <device id>, clickPattern = singlePress|doublePress|longPress }
+  local d = DG.devices.id[data.data.id]
+  if d and d.object then d.object:press(data.data.clickPattern) end
+end
 
 function QuickApp:restartQA()
   printc("red","Restarting QuickApp...")
