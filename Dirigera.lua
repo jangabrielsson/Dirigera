@@ -88,6 +88,8 @@ function QuickApp:listen()
   local headers = {
     ["Authorization"] = "Bearer "..self.store.token
   }
+  local sock = net.WebSocketClientTls()
+  self.sock = sock
   self._wsBackoff = self._wsBackoff or 5
   self._wsLastError = nil
   local function reconnect()
@@ -106,6 +108,11 @@ function QuickApp:listen()
     DEBUGF('test',"Connected")
     self._wsBackoff = 5 -- reset backoff on successful connect
     self._wsLastError = nil
+    -- Keepalive pings keep an idle connection alive (low traffic = no
+    -- packets = silently dropped TCP). Must be enabled once the socket is
+    -- open: enablePing() before connect() is a no-op / invalid state.
+    -- A dead connection surfaces as a "Pong timeout" error, handled below.
+    sock:enablePing()
   end
   local function handleDisconnected()
     DEBUGF('test',"Disconnected")
@@ -114,6 +121,11 @@ function QuickApp:listen()
   local function handleError(err)
     ERRORF("WebSocket error: %s", err)
     self._wsLastError = tostring(err)
+    -- The failed socket is dead (e.g. "Pong timeout"): close it so its
+    -- keepalive loop stops and it can't fire more errors, then reconnect.
+    -- close() fires 'disconnected', but the _wsReconnectScheduled guard
+    -- makes that idempotent with the explicit reconnect() below.
+    if sock:isOpen() then sock:close() end
     reconnect()
   end
   local function handleDataReceived(data)
@@ -126,14 +138,13 @@ function QuickApp:listen()
       DEBUGF('test',"Unknown message type: %s",data.type)
     end
   end
-  self.sock = net.WebSocketClientTls()
-  self.sock:addEventListener("connected", handleConnected)
-  self.sock:addEventListener("disconnected", handleDisconnected)
-  self.sock:addEventListener("error", handleError)
-  self.sock:addEventListener("dataReceived", handleDataReceived) 
+  sock:addEventListener("connected", handleConnected)
+  sock:addEventListener("disconnected", handleDisconnected)
+  sock:addEventListener("error", handleError)
+  sock:addEventListener("dataReceived", handleDataReceived) 
   
   DEBUGF('test',"Connect: %s",url)
-  self.sock:connect(url, headers)
+  sock:connect(url, headers)
 end
 
 function QuickApp:onInit()
