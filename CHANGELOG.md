@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.1.9] - 2026-12-04
+
+## Changes in v0.1.9
+
+- ✨ **Feature**: Update.
+
+
+*Generated automatically from git commits*
+
 ## [v0.1.8] - 2026-12-04
 
 ## Changes in v0.1.8
